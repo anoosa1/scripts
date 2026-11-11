@@ -1,6 +1,7 @@
 #!/bin/sh
 
-# Pick a Bitwarden login with bemenu, then copy its password, TOTP or username.
+# Pick a Bitwarden login with bemenu, then copy its password, TOTP or username,
+# or autofill it: type username, Tab, password and copy the TOTP (if any).
 #
 # Uses rbw, whose agent keeps the vault unlocked in memory, so the menu opens
 # instantly. Point rbw's pinentry at bwmenu-pinentry.sh to have the master
@@ -15,6 +16,7 @@ SEP="  —  "
 help() {
     echo "Usage: bwmenu.sh [OPTIONS]"
     echo "Options:"
+    echo "  -a, --autofill  Autofill the selected login without asking."
     echo "  -s, --sync      Sync the vault before listing items."
     echo "  -h, --help      Display this help message and exit."
     exit 0
@@ -34,12 +36,47 @@ clear_later() {
     ) >/dev/null 2>&1 &
 }
 
-case "${1:-}" in
-    -h|--help) help ;;
-    -s|--sync) SYNC=1 ;;
-    "") SYNC=0 ;;
-    *) echo "Unknown option: $1"; help ;;
-esac
+# Copy a secret and clear it later.
+copy_secret() {
+    printf '%s' "$1" | wl-copy
+    clear_later "$1"
+}
+
+# Type username, Tab, password into the focused window and copy the TOTP.
+autofill() {
+    USERNAME="$(printf '%s' "$ENTRY" | jq -r '.data.username // empty')"
+    PASSWORD="$(printf '%s' "$ENTRY" | jq -r '.data.password // empty')"
+    [ -n "$PASSWORD" ] || die "No password for $NAME."
+
+    # Let focus return to the previous window after bemenu closes.
+    sleep 0.2
+    if [ -n "$USERNAME" ]; then
+        printf '%s' "$USERNAME" | wtype -
+        wtype -k Tab
+    fi
+    printf '%s' "$PASSWORD" | wtype -
+    PASSWORD=""
+
+    if [ "$HAS_TOTP" = 1 ]; then
+        TOTP="$(rbw code "$ID" 2>/dev/null)"
+        [ -n "$TOTP" ] || die "Login typed, but getting the TOTP failed."
+        copy_secret "$TOTP"
+        notify-send "bwmenu" "Login typed, TOTP copied, clearing in ${CLEAR_AFTER}s."
+    else
+        notify-send "bwmenu" "Login typed!"
+    fi
+}
+
+SYNC=0
+AUTOFILL=0
+for ARG in "$@"; do
+    case "$ARG" in
+        -a|--autofill) AUTOFILL=1 ;;
+        -s|--sync) SYNC=1 ;;
+        -h|--help) help ;;
+        *) echo "Unknown option: $ARG"; help ;;
+    esac
+done
 
 if ! rbw unlocked >/dev/null 2>&1; then
     ERR="$(rbw unlock 2>&1)" || die "Unlock failed: $ERR"
@@ -74,16 +111,26 @@ NAME="${CHOICE%%"$SEP"*}"
 ENTRY="$(rbw get --raw "$ID" 2>/dev/null)" || die "Failed to read $NAME."
 
 if [ -n "$(printf '%s' "$ENTRY" | jq -r '.data.totp // empty')" ]; then
-    FIELDS="Password
+    HAS_TOTP=1
+    FIELDS="Autofill
+Password
 TOTP
 Username"
 else
-    FIELDS="Password
+    HAS_TOTP=0
+    FIELDS="Autofill
+Password
 Username"
 fi
 
-FIELD="$(printf '%s\n' "$FIELDS" | bemenu -i -l 3 -p "$NAME:")"
+if [ "$AUTOFILL" = 1 ]; then
+    FIELD="Autofill"
+else
+    FIELD="$(printf '%s\n' "$FIELDS" | bemenu -i -l 4 -p "$NAME:")"
+fi
+
 case "$FIELD" in
+    Autofill) autofill; exit 0 ;;
     Password) VALUE="$(printf '%s' "$ENTRY" | jq -r '.data.password // empty')" ;;
     TOTP)     VALUE="$(rbw code "$ID" 2>/dev/null)" ;;
     Username) VALUE="$(printf '%s' "$ENTRY" | jq -r '.data.username // empty')" ;;
@@ -92,10 +139,10 @@ esac
 ENTRY=""
 [ -n "$VALUE" ] || die "No $FIELD for $NAME."
 
-printf '%s' "$VALUE" | wl-copy
 if [ "$FIELD" = Username ]; then
+    printf '%s' "$VALUE" | wl-copy
     notify-send "bwmenu" "Username copied to clipboard!"
 else
-    clear_later "$VALUE"
+    copy_secret "$VALUE"
     notify-send "bwmenu" "$FIELD copied, clearing in ${CLEAR_AFTER}s."
 fi
