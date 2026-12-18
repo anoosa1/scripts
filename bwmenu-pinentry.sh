@@ -3,7 +3,7 @@
 # Minimal pinentry for rbw. The master password is read from the first line
 # of the pass entry $BWMENU_PASS (default "bitwarden"); anything else (2FA
 # codes, a retry after a wrong password, a missing pass entry) is asked for
-# with bemenu.
+# with amenu.
 #
 # Use it in rbw with: rbw config set pinentry /path/to/bwmenu-pinentry.sh
 
@@ -29,7 +29,7 @@ while IFS= read -r LINE; do
                 PIN="$(pass show "$PASS_ENTRY" 2>/dev/null | head -n 1)"
             fi
             if [ -z "$PIN" ]; then
-                PIN="$(bemenu -p "${ERROR:+$ERROR - }$PROMPT:" -x indicator </dev/null)"
+                PIN="$(amenu -p "${ERROR:+$ERROR - }$PROMPT:" -P </dev/null)"
             fi
             if [ -n "$PIN" ]; then
                 printf 'D %s\nOK\n' "$PIN"
